@@ -2,7 +2,7 @@
     <img src="assets/icons/logo.svg" style="width: 120px; height: auto;">
 <h3 align="center">XL Converter</h3>
 
-Easy-to-use image converter for modern formats.
+Image conversion engine for modern formats, now exposed as a web-ready backend.
 
 Available for Windows and Linux.
 
@@ -10,6 +10,37 @@ Available for Windows and Linux.
 
 Read the [Manual](https://xl-docs.codepoems.eu)
 </div>
+
+## Backend Usage
+
+The repo now starts a FastAPI backend by default so it can sit behind a React or Svelte frontend.
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+Run the backend:
+
+```bash
+python main.py
+```
+
+By default it listens on `http://127.0.0.1:8000`.
+
+Available endpoints:
+- `GET /health`
+- `POST /api/jobs`
+- `GET /api/jobs`
+- `GET /api/jobs/{job_id}`
+- `GET /api/jobs/{job_id}/stream`
+- `POST /api/jobs/{job_id}/cancel`
+- `GET /api/update`
+
+Progress streaming uses Server-Sent Events (SSE). Each message is sent as a `job` event containing the full job snapshot as JSON, so a frontend can subscribe with `EventSource` and update state incrementally without polling.
+
+For `png -> jxl` metadata preservation, the backend now supports copying arbitrary PNG text chunks into a custom `XMP-xlc:*` namespace inside a JXL container. This is enabled by default through `app_settings.jxl_png_text_to_xlc = true`. If you want to fall back to the older fixed-field XMP mapping instead, set `app_settings.jxl_png_text_to_xlc = false` and keep `app_settings.jxl_png_text_to_xmp = true`.
 
 ## Features
 

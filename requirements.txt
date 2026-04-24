@@ -1,3 +1,5 @@
-pyside6==6.8.2.1
-send2trash==1.8.3
+fastapi==0.116.1
+pydantic==2.11.7
 requests~=2.32.3
+send2trash==1.8.3
+uvicorn==0.35.0

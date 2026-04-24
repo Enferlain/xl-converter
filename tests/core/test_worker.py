@@ -66,6 +66,8 @@ def worker():
             "im_args": "",
             "jpg_encoder": "JPEGLI",
             "jxl_auto_lossless_jpeg": False,
+            "jxl_png_text_to_xlc": True,
+            "jxl_png_text_to_xmp": True,
             "copy_if_larger": False,
             "keep_if_larger": False,
             "exiftool_args": {
@@ -691,6 +693,79 @@ def test_runExifTool_dont_run(mock_exiftool_env):
     worker.params["misc"]["keep_metadata"] = "Not ExifTool"
     worker.runExifTool()
     mocks["runExifTool"].assert_not_called()
+
+
+def test_runExifTool_png_encoder_preserve_falls_back_to_exiftool(mock_exiftool_env):
+    worker, mocks = mock_exiftool_env
+
+    worker.item_ext = "png"
+    worker.output_ext = "jpg"
+    worker.params["misc"]["keep_metadata"] = "Encoder - Preserve"
+
+    worker.runExifTool()
+
+    mocks["runExifTool"].assert_called_once_with(
+        worker.org_item_abs_path,
+        worker.output,
+        worker.settings["exiftool_args"]["ExifTool - Preserve"].strip().split(" "),
+    )
+
+
+def test_runExifTool_png_to_jxl_embeds_png_text_xlc(worker):
+    worker.item_ext = "png"
+    worker.output_ext = "jxl"
+    worker.params["misc"]["keep_metadata"] = "Encoder - Preserve"
+    worker.lossless_jpeg = False
+
+    with (
+        patch("core.worker.metadata.embedPngTextInJxlXlc") as mock_embedPngTextInJxlXlc,
+        patch("core.worker.metadata.runExifTool") as mock_runExifTool,
+    ):
+        worker.runExifTool()
+
+    mock_runExifTool.assert_called_once_with(
+        worker.org_item_abs_path,
+        worker.output,
+        worker.settings["exiftool_args"]["ExifTool - Preserve"].strip().split(" "),
+    )
+    mock_embedPngTextInJxlXlc.assert_called_once_with(worker.org_item_abs_path, worker.output)
+
+
+def test_runExifTool_png_to_jxl_xmp_fallback_runs_all_png_text_mappings(worker):
+    worker.item_ext = "png"
+    worker.output_ext = "jxl"
+    worker.params["misc"]["keep_metadata"] = "Encoder - Preserve"
+    worker.lossless_jpeg = False
+    worker.settings["jxl_png_text_to_xlc"] = False
+
+    with (
+        patch("core.worker.metadata._runExifTool") as mock_runExifToolInternal,
+        patch("core.worker.metadata.runExifTool"),
+    ):
+        worker.runExifTool()
+
+    assert mock_runExifToolInternal.call_count == 5
+    assert mock_runExifToolInternal.call_args_list[0].args[3] == "-XMP-dc:Description<PNG:Parameters"
+    assert mock_runExifToolInternal.call_args_list[1].args[3] == "-XMP-dc:Description<PNG:Prompt"
+    assert mock_runExifToolInternal.call_args_list[2].args[3] == "-XMP-xmp:Instructions<PNG:Workflow"
+    assert mock_runExifToolInternal.call_args_list[3].args[3] == "-XMP-dc:Description<PNG:Comment"
+    assert mock_runExifToolInternal.call_args_list[4].args[3] == "-XMP-dc:Description<PNG:Description"
+
+
+def test_convert_png_to_jxl_preserve_enables_container(worker):
+    worker.params["format"] = "JPEG XL"
+    worker.params["misc"]["keep_metadata"] = "Encoder - Preserve"
+    worker.item_ext = "png"
+
+    with (
+        patch("core.worker.runBinary", return_value=("", "")) as mock_runBinary,
+        patch("core.worker.os.path.isfile", return_value=True),
+        patch("core.worker.metadata.getArgs", return_value=[]),
+    ):
+        worker.convert()
+
+    encoder_args = mock_runBinary.call_args[0][1]
+    assert "--container=1" in encoder_args
 
 @pytest.fixture
 def postConversionRoutines_patched(worker):

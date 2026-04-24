@@ -1,10 +1,6 @@
 import os
 from pathlib import Path
 
-from PySide6.QtCore import (
-    QMutexLocker,
-)
-
 import data.task_status as task_status
 from data.constants import (
     IMAGE_MAGICK_PATH,
@@ -82,7 +78,7 @@ def _downscaleToFileSize(params, mutex):
     # Prepare data
     fault_tolerance = 0.1    # 0.1 is 10%
     size_samples = []
-    with QMutexLocker(mutex):
+    with mutex:
         proxy_src = getUniqueTmpFilePath(params["dst_dir"], "png")
 
     # JPEG XL - intelligent effort
@@ -183,7 +179,7 @@ def _downscaleToFileSize(params, mutex):
         # JPEG XL - intelligent effort
         if params["format"] == "JPEG XL" and params["jxl_int_e"]:
             params["args"][1] = "-e 9"
-            with QMutexLocker(mutex):
+            with mutex:
                 e9_tmp = getUniqueTmpFilePath(params["dst_dir"], "jxl")
 
             convert(params["enc"], proxy_src, e9_tmp, params["args"])
@@ -246,7 +242,7 @@ def _downscaleManualModes(params, mutex):
         args.extend(params["args"])
         convert(IMAGE_MAGICK_PATH, params["src"], params["dst"], args)
     else:
-        with QMutexLocker(mutex):
+        with mutex:
             downscaled_path = getUniqueTmpFilePath(params["dst_dir"], "png")
 
         # Downscale
@@ -263,7 +259,7 @@ def _downscaleManualModes(params, mutex):
         if params["format"] == "JPEG XL" and params["jxl_int_e"]: 
             params["args"][1] = "-e 9"
 
-            with QMutexLocker(mutex):
+            with mutex:
                 e9_tmp = getUniqueTmpFilePath(params["dst_dir"], "jxl")
             convert(params["enc"], downscaled_path, e9_tmp, params["args"])
 
@@ -299,7 +295,7 @@ def decodeAndDownscale(params, ext, metadata_mode, mutex):
         downscale(params, mutex)
     else:
         # Generate proxy
-        with QMutexLocker(mutex):
+        with mutex:
             proxy_path = getUniqueTmpFilePath(params["dst_dir"], "png")
         convert(params["enc"], params["src"], proxy_path, [])
 
