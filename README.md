@@ -29,6 +29,22 @@ python main.py
 
 By default it listens on `http://127.0.0.1:8000`.
 
+### Optional Svelte + XYFlow frontend
+
+A lightweight Svelte control room lives in [`frontend/`](./frontend). It talks to the backend over HTTP and visualizes each conversion job as an XYFlow pipeline.
+
+Install and run it in a second terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+By default the UI expects the backend at `http://127.0.0.1:8000`. Override that by copying `frontend/.env.example` to `frontend/.env` and changing `VITE_API_BASE_URL`.
+
+The frontend is path-driven, not file-upload-driven: enter absolute filesystem paths because the backend works on files available to the machine where it runs.
+
 Available endpoints:
 - `GET /health`
 - `POST /api/jobs`

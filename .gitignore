@@ -17,3 +17,5 @@ tmp.py
 /.coverage
 /htmlcov/
 /_pyinstaller
+/frontend/node_modules/
+/frontend/dist/

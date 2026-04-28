@@ -16,6 +16,9 @@ from data.constants import VERSION
 from .models import ConversionException, ConversionJobStatus, ConversionRequest, UpdateStatusResponse
 
 
+TERMINAL_JOB_STATUSES = {"completed", "failed", "canceled", "rejected"}
+
+
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -152,14 +155,19 @@ class ConversionService:
         if job is None:
             return None
 
+        if self._is_terminal_status(job.status):
+            return job.to_model()
+
         if job.controller is not None:
             job.controller.cancel()
 
         with self._lock:
+            job = self._jobs[job_id]
+            if self._is_terminal_status(job.status):
+                return job.to_model()
             job.status = "canceled"
-            job.finished_at = _utcnow()
-            if self._active_job_id == job_id:
-                self._active_job_id = None
+            if not job.progress_line2:
+                job.progress_line2 = "Cancellation requested..."
             self._publish_locked(job_id)
         return job.to_model()
 
@@ -197,6 +205,12 @@ class ConversionService:
     def _mark_started(self, job_id: str, total: int) -> None:
         with self._lock:
             job = self._jobs[job_id]
+            if job.status == "canceled":
+                job.progress_total = total
+                self._publish_locked(job_id)
+                return
+            if self._is_terminal_status(job.status):
+                return
             job.status = "running"
             job.started_at = _utcnow()
             job.progress_total = total
@@ -212,6 +226,10 @@ class ConversionService:
             if self._active_job_id == job_id:
                 self._active_job_id = None
             self._publish_locked(job_id)
+
+    @staticmethod
+    def _is_terminal_status(status: str) -> bool:
+        return status in TERMINAL_JOB_STATUSES
 
     def _update_progress_line1(self, job_id: str, text: str) -> None:
         with self._lock:

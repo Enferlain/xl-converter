@@ -184,6 +184,7 @@ class Controller:
         if self.isProcessing():
             raise RuntimeError("Processing is already running.")
 
+        task_status.reset()
         self._thread = threading.Thread(
             target=self._run_processing,
             args=(output_tab_settings, modify_tab_settings, settings_tab_settings, used_thread_count),
@@ -263,7 +264,6 @@ class Controller:
             output_tab_settings["lossless"],
             output_tab_settings["intelligent_effort"],
         )
-        task_status.reset()
         ProcessManager.clear()
         UniquePathStore.clear()
         self.finish_emitted = False
