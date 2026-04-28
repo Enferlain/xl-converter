@@ -21,7 +21,12 @@ from data.process_manager import ProcessManager
 import data.task_status as task_status
 from core.worker import Worker
 from core.pathing import UniquePathStore
-from core.metadata import isExifToolAvailable
+from core.metadata import (
+    isExifToolAvailable,
+    resolveMetadataMode,
+    shouldEmbedPngTextInJxlXlc,
+    shouldEmbedPngTextInJxlXmp,
+)
 
 class CheckFlags(Enum):
     # Currently unused
@@ -127,7 +132,27 @@ class Controller(QObject):
             )
             return output
 
-        if modify_tab_settings["misc"]["keep_metadata"].startswith("ExifTool"):
+        metadata_mode = resolveMetadataMode(
+            self.items.getItem(0)[0].suffix[1:].lower() if self.items.getItemCount() else "",
+            output_tab_settings["format"].lower() if output_tab_settings.get("format") else None,
+            modify_tab_settings["misc"]["keep_metadata"],
+        )
+        png_text_embedding_enabled = settings_tab_settings.get("jxl_png_text_to_xmp", True)
+        png_text_xlc_enabled = settings_tab_settings.get("jxl_png_text_to_xlc", True)
+        embed_png_text_in_jxl = shouldEmbedPngTextInJxlXmp(
+            self.items.getItem(0)[0].suffix[1:].lower() if self.items.getItemCount() else "",
+            "jxl" if output_tab_settings.get("format") == "JPEG XL" else output_tab_settings.get("format", "").lower(),
+            modify_tab_settings["misc"]["keep_metadata"],
+            enabled=png_text_embedding_enabled,
+        )
+        embed_png_text_in_jxl_xlc = shouldEmbedPngTextInJxlXlc(
+            self.items.getItem(0)[0].suffix[1:].lower() if self.items.getItemCount() else "",
+            "jxl" if output_tab_settings.get("format") == "JPEG XL" else output_tab_settings.get("format", "").lower(),
+            modify_tab_settings["misc"]["keep_metadata"],
+            enabled=png_text_xlc_enabled,
+        )
+
+        if metadata_mode.startswith("ExifTool") or embed_png_text_in_jxl or embed_png_text_in_jxl_xlc:
             # ExifTool available
             exiftool_available = isExifToolAvailable()
             if not exiftool_available[0]:
@@ -138,20 +163,21 @@ class Controller(QObject):
                 return output
             
             # ExifTool args empty
-            cur_mode = modify_tab_settings["misc"]["keep_metadata"]
-            et_args = settings_tab_settings["exiftool_args"][cur_mode].strip().split(" ")
-            if len(et_args) == 1 and et_args[0] == "":
-                msg = f"Argument list for \"{cur_mode}\" is empty."
-                msg += "\nChange metadata mode or add arguments in Settings -> ExifTool." if cur_mode == "ExifTool - Custom" else "\nReset it to default in Settings -> ExifTool."
-                output.setError(
-                    "ExifTool Error",
-                    msg,
-                )
-                return output
+            if metadata_mode.startswith("ExifTool"):
+                cur_mode = metadata_mode
+                et_args = settings_tab_settings["exiftool_args"][cur_mode].strip().split(" ")
+                if len(et_args) == 1 and et_args[0] == "":
+                    msg = f"Argument list for \"{cur_mode}\" is empty."
+                    msg += "\nChange metadata mode or add arguments in Settings -> ExifTool." if cur_mode == "ExifTool - Custom" else "\nReset it to default in Settings -> ExifTool."
+                    output.setError(
+                        "ExifTool Error",
+                        msg,
+                    )
+                    return output
         elif (
             output_tab_settings["format"] == "JPEG" and
             settings_tab_settings["jpg_encoder"] == "JPEGLI" and
-            modify_tab_settings["misc"]["keep_metadata"] == "Encoder - Preserve"
+            metadata_mode == "Encoder - Preserve"
         ):
             output.setError(
                 "Metadata Mode Unavailable",

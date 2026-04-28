@@ -1,3 +1,4 @@
+from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -5,6 +6,8 @@ import pytest
 import core.metadata as metadata
 import data.constants as constants
 from core.exceptions import FileException
+import struct
+import zlib
 
 def test_runExifTool():
     with (
@@ -141,6 +144,152 @@ def test_cached_data(reset_data):
     metadata.Data.exiftool_available = True
     metadata.Data.exiftool_err_msg = "No error"
     assert metadata.isExifToolAvailable() == (True, "No error")
+
+@pytest.mark.parametrize("src_ext, dst_ext, mode, expected", [
+    ("png", "jxl", "Encoder - Preserve", True),
+    ("jpg", "png", "Encoder - Preserve", True),
+    ("jpg", "jxl", "Encoder - Preserve", False),
+    ("png", "jxl", "ExifTool - Preserve", False),
+])
+def test_shouldAutoPreserveWithExifTool(src_ext, dst_ext, mode, expected):
+    assert metadata.shouldAutoPreserveWithExifTool(src_ext, dst_ext, mode) is expected
+
+def test_resolveMetadataMode():
+    assert metadata.resolveMetadataMode("png", "jxl", "Encoder - Preserve") == "ExifTool - Preserve"
+    assert metadata.resolveMetadataMode("jpg", "jxl", "Encoder - Preserve") == "Encoder - Preserve"
+
+@pytest.mark.parametrize("enabled, mode, expected", [
+    (True, "Encoder - Preserve", True),
+    (True, "ExifTool - Preserve", True),
+    (False, "ExifTool - Preserve", False),
+    (True, "Encoder - Wipe", False),
+])
+def test_shouldEmbedPngTextInJxl(enabled, mode, expected):
+    assert metadata.shouldEmbedPngTextInJxlXmp("png", "jxl", mode, enabled=enabled) is expected
+    assert metadata.shouldEmbedPngTextInJxlXlc("png", "jxl", mode, enabled=enabled) is expected
+
+@pytest.mark.parametrize("name, expected", [
+    ("", "Field"),
+    ("1 invalid name", "__invalid_name"),
+    ("xmlField", "Field_xmlField"),
+    ("Prompt.Text", "Prompt.Text"),
+])
+def test_sanitizeXmpFieldName(name, expected):
+    assert metadata.sanitizeXmpFieldName(name) == expected
+
+def test_buildXlcXmpPacket():
+    packet = metadata.buildXlcXmpPacket({"Prompt Text": "<value>"})
+    assert metadata.XLC_NAMESPACE_URI in packet
+    assert "<xlc:Prompt_Text>&lt;value&gt;</xlc:Prompt_Text>" in packet
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", zlib.crc32(chunk_type + data) & 0xFFFFFFFF)
+
+def _write_png(path: Path) -> None:
+    itxt_data = b"Workflow\x00\x00\x00\x00\x00node graph"
+    png = b"".join([
+        metadata.PNG_SIG,
+        _png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)),
+        _png_chunk(b"tEXt", b"Parameters\x00a prompt"),
+        _png_chunk(b"zTXt", b"Comment\x00\x00" + zlib.compress(b"compressed comment")),
+        _png_chunk(b"iTXt", itxt_data),
+        _png_chunk(b"IDAT", zlib.compress(b"\x00\x00\x00")),
+        _png_chunk(b"IEND", b""),
+    ])
+    path.write_bytes(png)
+
+def test_readPngTextEntries(tmp_path):
+    png_path = tmp_path / "sample.png"
+    _write_png(png_path)
+
+    assert metadata.readPngTextEntries(str(png_path)) == {
+        "Parameters": "a prompt",
+        "Comment": "compressed comment",
+        "Workflow": "node graph",
+    }
+
+def test_readPngTextEntries_invalid_file(tmp_path):
+    invalid_path = tmp_path / "not-png.bin"
+    invalid_path.write_bytes(b"not a png")
+
+    with pytest.raises(FileException) as exc:
+        metadata.readPngTextEntries(str(invalid_path))
+    assert exc.value.id == "M2"
+
+def test_getPngTextToXmpMappings():
+    mappings = metadata.getPngTextToXmpMappings("/tmp/src.png", "/tmp/dst.jxl")
+    assert mappings[0] == [
+        "-m",
+        "-tagsFromFile",
+        "/tmp/src.png",
+        "-XMP-dc:Description<PNG:Parameters",
+        "/tmp/dst.jxl",
+        "-overwrite_original",
+    ]
+    assert mappings[2][3] == "-XMP-xmp:Instructions<PNG:Workflow"
+
+def test_getPngTextToXmpMappingsForEntries():
+    mappings = metadata.getPngTextToXmpMappingsForEntries(
+        {"Prompt": "prompt", "Workflow": "workflow", "Description": "description"},
+        "/tmp/src.png",
+        "/tmp/dst.jxl",
+    )
+    assert mappings == [
+        [
+            "-m",
+            "-tagsFromFile",
+            "/tmp/src.png",
+            "-XMP-dc:Description<PNG:Prompt",
+            "/tmp/dst.jxl",
+            "-overwrite_original",
+        ],
+        [
+            "-m",
+            "-tagsFromFile",
+            "/tmp/src.png",
+            "-XMP-xmp:Instructions<PNG:Workflow",
+            "/tmp/dst.jxl",
+            "-overwrite_original",
+        ],
+    ]
+
+def test_embedPngTextInJxlXlc(tmp_path):
+    png_path = tmp_path / "sample.png"
+    _write_png(png_path)
+    xmp_path = tmp_path / "sidecar.xmp"
+
+    with (
+        patch("core.metadata._runExifTool") as mock_run,
+        patch("core.metadata.tempfile.NamedTemporaryFile") as mock_tempfile,
+        patch("core.metadata.os.unlink") as mock_unlink,
+    ):
+        handle = MagicMock()
+        handle.name = str(xmp_path)
+        mock_tempfile.return_value.__enter__.return_value = handle
+
+        metadata.embedPngTextInJxlXlc(str(png_path), "/tmp/output.jxl")
+
+    handle.write.assert_called_once()
+    mock_run.assert_called_once_with("-tagsFromFile", str(xmp_path), "-XMP", "/tmp/output.jxl", "-overwrite_original")
+    mock_unlink.assert_called_once_with(str(xmp_path))
+
+def test_embedPngTextEntriesInJxlXlc(tmp_path):
+    xmp_path = tmp_path / "sidecar.xmp"
+
+    with (
+        patch("core.metadata._runExifTool") as mock_run,
+        patch("core.metadata.tempfile.NamedTemporaryFile") as mock_tempfile,
+        patch("core.metadata.os.unlink") as mock_unlink,
+    ):
+        handle = MagicMock()
+        handle.name = str(xmp_path)
+        mock_tempfile.return_value.__enter__.return_value = handle
+
+        metadata.embedPngTextEntriesInJxlXlc({"Prompt": "hello"}, "/tmp/output.jxl")
+
+    handle.write.assert_called_once()
+    mock_run.assert_called_once_with("-tagsFromFile", str(xmp_path), "-XMP", "/tmp/output.jxl", "-overwrite_original")
+    mock_unlink.assert_called_once_with(str(xmp_path))
 
 @pytest.mark.parametrize("encoder, mode, jpg_to_jxl_lossless, expected", [
     ("any", "any", False, []),

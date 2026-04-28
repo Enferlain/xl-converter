@@ -246,6 +246,18 @@ class Worker(QRunnable):
     def convert(self):
         args = []
         encoder = None
+        embed_png_text_to_xmp = metadata.shouldEmbedPngTextInJxlXmp(
+            self.item_ext,
+            "jxl" if self.params["format"] == "JPEG XL" else None,
+            self.params["misc"]["keep_metadata"],
+            enabled=self.settings.get("jxl_png_text_to_xmp", True),
+        )
+        embed_png_text_to_xlc = metadata.shouldEmbedPngTextInJxlXlc(
+            self.item_ext,
+            "jxl" if self.params["format"] == "JPEG XL" else None,
+            self.params["misc"]["keep_metadata"],
+            enabled=self.settings.get("jxl_png_text_to_xlc", True),
+        )
 
         # Prepare args
         match self.params["format"]:
@@ -273,6 +285,8 @@ class Worker(QRunnable):
 
                 if not self.params["lossless"] and self.params["jxl_modular"]:
                     args.append("--modular=1")
+                if embed_png_text_to_xmp or embed_png_text_to_xlc:
+                    args.append("--container=1")
 
                 encoder = CJXL_PATH
             case "AVIF":
@@ -395,11 +409,27 @@ class Worker(QRunnable):
 
     def runExifTool(self):
         # Apply metadata (ExifTool)
+        cur_mode = metadata.resolveMetadataMode(
+            self.item_ext,
+            self.output_ext,
+            self.params["misc"]["keep_metadata"],
+        )
+        embed_png_text_to_xmp = metadata.shouldEmbedPngTextInJxlXmp(
+            self.item_ext,
+            self.output_ext,
+            self.params["misc"]["keep_metadata"],
+            enabled=self.settings.get("jxl_png_text_to_xmp", True),
+        )
+        embed_png_text_to_xlc = metadata.shouldEmbedPngTextInJxlXlc(
+            self.item_ext,
+            self.output_ext,
+            self.params["misc"]["keep_metadata"],
+            enabled=self.settings.get("jxl_png_text_to_xlc", True),
+        )
         if (
             not self.lossless_jpeg and
-            self.params["misc"]["keep_metadata"].startswith("ExifTool")
+            cur_mode.startswith("ExifTool")
         ):
-            cur_mode = self.params["misc"]["keep_metadata"]
             try:
                 metadata.runExifTool(
                     self.org_item_abs_path,
@@ -408,6 +438,18 @@ class Worker(QRunnable):
                 )
             except KeyError as e:
                 self.logException("E2", f"ExifTool mode not mapped. {e}")
+
+        if not self.lossless_jpeg and embed_png_text_to_xlc:
+            try:
+                metadata.embedPngTextInJxlXlc(self.org_item_abs_path, self.output)
+            except Exception as err:
+                self.logException("E3", f"PNG text to JXL XLC embedding failed. {err}")
+        elif not self.lossless_jpeg and embed_png_text_to_xmp:
+            for mapping_args in metadata.getPngTextToXmpMappings(self.org_item_abs_path, self.output):
+                try:
+                    metadata._runExifTool(*mapping_args)
+                except Exception as err:
+                    self.logException("E4", f"PNG text to JXL XMP mapping failed. {err}")
 
     def finishConversion(self):
         if self.proxy.proxyExists():
@@ -519,6 +561,18 @@ class Worker(QRunnable):
             )
 
     def smallestLossless(self):
+        embed_png_text_to_xmp = metadata.shouldEmbedPngTextInJxlXmp(
+            self.item_ext,
+            "jxl",
+            self.params["misc"]["keep_metadata"],
+            enabled=self.settings.get("jxl_png_text_to_xmp", True),
+        )
+        embed_png_text_to_xlc = metadata.shouldEmbedPngTextInJxlXlc(
+            self.item_ext,
+            "jxl",
+            self.params["misc"]["keep_metadata"],
+            enabled=self.settings.get("jxl_png_text_to_xlc", True),
+        )
         # Populate path pool
         path_pool = {}
         with QMutexLocker(self.mutex):
@@ -547,6 +601,8 @@ class Worker(QRunnable):
                 f"--num_threads={self.available_threads}",
             ]
         }
+        if embed_png_text_to_xmp or embed_png_text_to_xlc:
+            args["jxl"].append("--container=1")
 
         # Allow bit depth reduction
         if self.params["smallest_format_pool"]["webp"]:

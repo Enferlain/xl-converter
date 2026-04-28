@@ -277,6 +277,8 @@ def worker_convert_patches(worker):
         "getDecoder": patch("core.worker.getDecoder", return_value="path/to/decoder"),
         "getDecoderArgs": patch("core.worker.getDecoderArgs", return_value=[]),
         "getArgs": patch("core.metadata.getArgs", return_value=[]),
+        "shouldEmbedPngTextInJxlXmp": patch("core.worker.metadata.shouldEmbedPngTextInJxlXmp", return_value=False),
+        "shouldEmbedPngTextInJxlXlc": patch("core.worker.metadata.shouldEmbedPngTextInJxlXlc", return_value=False),
         "downscale": patch("core.worker.downscale"),
         "decodeAndDownscale": patch("core.worker.decodeAndDownscale"),
         "wasCanceled": patch("core.worker.task_status.wasCanceled", return_value=False),
@@ -453,6 +455,16 @@ def test_convert_metadata_args(worker_convert_patches):
     worker.convert()
 
     assert mocks["runBinary"].call_args[0][1] == mocks["getArgs"].return_value
+
+def test_convert_jpeg_xl_png_text_adds_container(worker_convert_patches):
+    worker, mocks = worker_convert_patches
+    worker.params["format"] = "JPEG XL"
+    worker.params["quality"] = 80
+    mocks["shouldEmbedPngTextInJxlXmp"].return_value = True
+
+    worker.convert()
+
+    assert "--container=1" in mocks["runBinary"].call_args[0][1]
 
 def test_convert_custom_args(worker):
     assert "enable_custom_args" in worker.settings
@@ -661,6 +673,8 @@ def mock_exiftool_env(worker):
     patches = {
         "isExifToolAvailable": patch("core.worker.metadata.isExifToolAvailable", return_value=(True, "")),
         "runExifTool": patch("core.worker.metadata.runExifTool"),
+        "_runExifTool": patch("core.worker.metadata._runExifTool"),
+        "embedPngTextInJxlXlc": patch("core.worker.metadata.embedPngTextInJxlXlc"),
         "logException": patch("core.worker.Worker.logException"),
     }
 
@@ -679,6 +693,35 @@ def test_runExifTool_happy_path(mock_exiftool_env):
         worker.settings["exiftool_args"]["ExifTool - Wipe"].strip().split(" "),
     )
 
+def test_runExifTool_auto_preserve_png_xlc(mock_exiftool_env):
+    worker, mocks = mock_exiftool_env
+    worker.params["misc"]["keep_metadata"] = "Encoder - Preserve"
+    worker.item_ext = "png"
+    worker.output_ext = "jxl"
+
+    worker.runExifTool()
+
+    mocks["runExifTool"].assert_called_once_with(
+        worker.org_item_abs_path,
+        worker.output,
+        worker.settings["exiftool_args"]["ExifTool - Preserve"].strip().split(" "),
+    )
+    mocks["embedPngTextInJxlXlc"].assert_called_once_with(worker.org_item_abs_path, worker.output)
+    mocks["_runExifTool"].assert_not_called()
+
+def test_runExifTool_png_xmp_mapping_when_xlc_disabled(mock_exiftool_env):
+    worker, mocks = mock_exiftool_env
+    worker.params["misc"]["keep_metadata"] = "Encoder - Preserve"
+    worker.item_ext = "png"
+    worker.output_ext = "jxl"
+    worker.settings["jxl_png_text_to_xlc"] = False
+
+    with patch("core.worker.metadata.getPngTextToXmpMappings", return_value=[["-m", "-tagsFromFile", "src", "-XMP-dc:Description<PNG:Parameters", "dst", "-overwrite_original"]]):
+        worker.runExifTool()
+
+    mocks["embedPngTextInJxlXlc"].assert_not_called()
+    mocks["_runExifTool"].assert_called_once_with("-m", "-tagsFromFile", "src", "-XMP-dc:Description<PNG:Parameters", "dst", "-overwrite_original")
+
 def test_runExifTool_dont_run(mock_exiftool_env):
     worker, mocks = mock_exiftool_env
 
@@ -691,6 +734,24 @@ def test_runExifTool_dont_run(mock_exiftool_env):
     worker.params["misc"]["keep_metadata"] = "Not ExifTool"
     worker.runExifTool()
     mocks["runExifTool"].assert_not_called()
+
+def test_smallestLossless_png_text_adds_container(worker):
+    worker.params["misc"]["keep_metadata"] = "Encoder - Preserve"
+    worker.item_ext = "png"
+
+    with (
+        patch("core.worker.metadata.shouldEmbedPngTextInJxlXmp", return_value=True),
+        patch("core.worker.metadata.shouldEmbedPngTextInJxlXlc", return_value=False),
+        patch("core.worker.shutil.copy"),
+        patch("core.worker.runBinary", return_value=("stdout", "")),
+        patch("core.worker.os.path.isfile", return_value=True),
+        patch("core.worker.os.path.getsize", side_effect=[100, 80, 90]),
+        patch("core.worker.getUniqueTmpFilePath", side_effect=["a.png", "b.webp", "c.jxl"]),
+        patch("core.worker.os.remove"),
+    ):
+        worker.smallestLossless()
+
+    assert worker.output_ext == "webp"
 
 @pytest.fixture
 def postConversionRoutines_patched(worker):

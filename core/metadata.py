@@ -2,6 +2,10 @@ import platform
 import tempfile
 import os
 import logging
+import re
+import struct
+import zlib
+from xml.sax.saxutils import escape
 
 from data.constants import (
     EXIFTOOL_PATH,
@@ -13,9 +17,185 @@ from data.constants import (
 from core.process import runProcess, runProcessOutput
 from core.exceptions import GenericException, FileException
 
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+XLC_NAMESPACE_URI = "https://codepoems.eu/ns/xl-converter/png-text/1.0/"
+
 class Data:
     exiftool_available: None | bool = None   # None - unchecked; False - not available; True - available;
     exiftool_err_msg: str = ""
+
+
+def shouldAutoPreserveWithExifTool(src_ext: str, dst_ext: str | None, mode: str) -> bool:
+    """Return whether Encoder Preserve should transparently fall back to ExifTool."""
+    if mode != "Encoder - Preserve":
+        return False
+
+    normalized = {str(src_ext).lower(), str(dst_ext or "").lower()}
+    return "png" in normalized
+
+
+def resolveMetadataMode(src_ext: str, dst_ext: str | None, mode: str) -> str:
+    if shouldAutoPreserveWithExifTool(src_ext, dst_ext, mode):
+        return "ExifTool - Preserve"
+    return mode
+
+
+def shouldEmbedPngTextInJxlXmp(src_ext: str, dst_ext: str | None, mode: str, enabled: bool = True) -> bool:
+    if not enabled:
+        return False
+    return str(src_ext).lower() == "png" and str(dst_ext or "").lower() == "jxl" and mode in {"Encoder - Preserve", "ExifTool - Preserve"}
+
+
+def shouldEmbedPngTextInJxlXlc(src_ext: str, dst_ext: str | None, mode: str, enabled: bool = True) -> bool:
+    if not enabled:
+        return False
+    return str(src_ext).lower() == "png" and str(dst_ext or "").lower() == "jxl" and mode in {"Encoder - Preserve", "ExifTool - Preserve"}
+
+
+def _decodePngTextValue(raw: bytes) -> str:
+    for encoding in ("utf-8", "latin1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def readPngTextEntries(src: str) -> dict[str, str]:
+    entries: dict[str, str] = {}
+
+    with open(src, "rb") as file:
+        if file.read(8) != PNG_SIG:
+            raise FileException("M2", "Not a PNG file.")
+
+        while True:
+            header = file.read(8)
+            if len(header) < 8:
+                break
+
+            length, chunk_type = struct.unpack(">I4s", header)
+            data = file.read(length)
+            file.read(4)
+
+            chunk_name = chunk_type.decode("latin1")
+
+            if chunk_name == "tEXt":
+                key, _, value = data.partition(b"\x00")
+                if key:
+                    entries[_decodePngTextValue(key)] = _decodePngTextValue(value)
+            elif chunk_name == "zTXt":
+                key, _, rest = data.partition(b"\x00")
+                if key and len(rest) >= 2:
+                    entries[_decodePngTextValue(key)] = _decodePngTextValue(zlib.decompress(rest[1:]))
+            elif chunk_name == "iTXt":
+                key, _, rest = data.partition(b"\x00")
+                if key and len(rest) >= 2:
+                    compressed = rest[0]
+                    text_rest = rest[2:]
+                    _, _, text_rest = text_rest.partition(b"\x00")
+                    _, _, text = text_rest.partition(b"\x00")
+                    if compressed:
+                        text = zlib.decompress(text)
+                    entries[_decodePngTextValue(key)] = _decodePngTextValue(text)
+
+            if chunk_name == "IEND":
+                break
+
+    return entries
+
+
+def sanitizeXmpFieldName(name: str) -> str:
+    raw_name = str(name).strip()
+    if not raw_name:
+        return "Field"
+
+    first_char = re.sub(r"[^A-Za-z_]", "_", raw_name[0])
+    rest = re.sub(r"[^A-Za-z0-9_.-]", "_", raw_name[1:])
+    sanitized = f"{first_char}{rest}"
+    if sanitized.lower().startswith("xml"):
+        sanitized = f"Field_{sanitized}"
+    return sanitized
+
+
+def buildXlcXmpPacket(entries: dict[str, str]) -> str:
+    fields = []
+    for key, value in entries.items():
+        field_name = sanitizeXmpFieldName(key)
+        fields.append(f"<xlc:{field_name}>{escape(str(value))}</xlc:{field_name}>")
+
+    joined = "".join(fields)
+    return (
+        '<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        f'<rdf:Description rdf:about="" xmlns:xlc="{XLC_NAMESPACE_URI}">'
+        f"{joined}"
+        "</rdf:Description>"
+        "</rdf:RDF>"
+        "</x:xmpmeta>"
+        '<?xpacket end="w"?>'
+    )
+
+
+def embedPngTextEntriesInJxlXlc(entries: dict[str, str], dst: str) -> None:
+    if not entries:
+        return
+
+    packet = buildXlcXmpPacket(entries)
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False, suffix=".xmp") as tmp_file:
+            tmp_file.write(packet)
+            tmp_path = tmp_file.name
+    except Exception as err:
+        raise FileException("M3", f"Failed to create temporary XMP sidecar. {err}")
+
+    try:
+        _runExifTool("-tagsFromFile", tmp_path, "-XMP", dst, "-overwrite_original")
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def embedPngTextInJxlXlc(src: str, dst: str) -> None:
+    embedPngTextEntriesInJxlXlc(readPngTextEntries(src), dst)
+
+
+def getPngTextToXmpArgs(src: str, dst: str, png_text_tag: str = "Parameters", xmp_tag: str = "XMP-dc:Description") -> list[str]:
+    return [
+        "-m",
+        "-tagsFromFile",
+        src,
+        f"-{xmp_tag}<PNG:{png_text_tag}",
+        dst,
+        "-overwrite_original",
+    ]
+
+
+def getPngTextToXmpMappings(src: str, dst: str) -> list[list[str]]:
+    """Return ordered PNG text -> XMP mappings for png->jxl preserve flows."""
+    return [
+        getPngTextToXmpArgs(src, dst, png_text_tag="Parameters", xmp_tag="XMP-dc:Description"),
+        getPngTextToXmpArgs(src, dst, png_text_tag="Prompt", xmp_tag="XMP-dc:Description"),
+        getPngTextToXmpArgs(src, dst, png_text_tag="Workflow", xmp_tag="XMP-xmp:Instructions"),
+        getPngTextToXmpArgs(src, dst, png_text_tag="Comment", xmp_tag="XMP-dc:Description"),
+        getPngTextToXmpArgs(src, dst, png_text_tag="Description", xmp_tag="XMP-dc:Description"),
+    ]
+
+
+def getPngTextToXmpMappingsForEntries(entries: dict[str, str], src: str, dst: str) -> list[list[str]]:
+    mappings: list[list[str]] = []
+
+    for png_text_tag in ("Parameters", "Prompt", "Comment", "Description"):
+        if png_text_tag in entries:
+            mappings.append(getPngTextToXmpArgs(src, dst, png_text_tag=png_text_tag, xmp_tag="XMP-dc:Description"))
+            break
+
+    if "Workflow" in entries:
+        mappings.append(getPngTextToXmpArgs(src, dst, png_text_tag="Workflow", xmp_tag="XMP-xmp:Instructions"))
+
+    return mappings
 
 def runExifTool(src: str, dst: str, et_args: list[str]) -> None:
     """Runs ExifTool.

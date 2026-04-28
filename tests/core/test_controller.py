@@ -1,6 +1,7 @@
 from unittest.mock import patch, MagicMock, Mock
 from contextlib import ExitStack, contextmanager
 import logging
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import (
@@ -52,8 +53,11 @@ def settings_tab_settings():
         "ram_optimizer_rules": '("all", 14, "1")',
         "jxl_optimizer": False,
         "avif_encoder": "AOM AV1",
+        "jpg_encoder": "JPEGLI",
         "exiftool_args": {
-            "ExifTool - Wipe": "some args"
+            "ExifTool - Wipe": "some args",
+            "ExifTool - Preserve": "preserve args",
+            "ExifTool - Custom": "custom args",
         }
     }
 
@@ -63,6 +67,7 @@ def controller_checkProcessingRequirements_patched(controller):
         "makedirs": patch("core.controller.os.makedirs"),
         "is_absolute": patch("core.controller.Path.is_absolute", return_value=True),
         "getItemCount": patch.object(controller.items, "getItemCount", return_value=100),
+        "getItem": patch.object(controller.items, "getItem", return_value=(Path("/tmp/image.jpg"), Path("/tmp"))),
         "activeThreadCount": patch.object(controller.threadpool, "activeThreadCount", return_value=0),
         "isExifToolAvailable": patch("core.controller.isExifToolAvailable", return_value=(True, ""),)
     }
@@ -180,6 +185,29 @@ def test_checkProcessingRequirements_jpegli_mode_unavailable(controller_checkPro
     assert not cs.allowed_to_proceed
     assert cs.display_error
     assert "The `Encoder - Preserve` metadata mode is unavailable for JPEGLI" in cs.error_description
+
+def test_checkProcessingRequirements_png_jxl_encoder_preserve_uses_exiftool(controller_checkProcessingRequirements_patched, output_tab_settings, modify_tab_settings, settings_tab_settings):
+    controller, mocks = controller_checkProcessingRequirements_patched
+    mocks["getItem"].return_value = (Path("/tmp/image.png"), Path("/tmp"))
+    modify_tab_settings["misc"]["keep_metadata"] = "Encoder - Preserve"
+
+    cs = controller.checkProcessingRequirements(100, False, output_tab_settings, modify_tab_settings, settings_tab_settings)
+
+    assert cs.allowed_to_proceed
+    assert not cs.display_error
+    mocks["isExifToolAvailable"].assert_called_once()
+
+def test_checkProcessingRequirements_png_jxl_encoder_preserve_validates_preserve_args(controller_checkProcessingRequirements_patched, output_tab_settings, modify_tab_settings, settings_tab_settings):
+    controller, mocks = controller_checkProcessingRequirements_patched
+    mocks["getItem"].return_value = (Path("/tmp/image.png"), Path("/tmp"))
+    modify_tab_settings["misc"]["keep_metadata"] = "Encoder - Preserve"
+    settings_tab_settings["exiftool_args"]["ExifTool - Preserve"] = ""
+
+    cs = controller.checkProcessingRequirements(100, False, output_tab_settings, modify_tab_settings, settings_tab_settings)
+
+    assert not cs.allowed_to_proceed
+    assert cs.display_error
+    assert 'Argument list for "ExifTool - Preserve" is empty.' in cs.error_description
 
 def test_parseData(controller):
     items = ["item0", "item1"]
