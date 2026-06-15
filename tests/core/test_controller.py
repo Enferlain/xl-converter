@@ -209,6 +209,56 @@ def test_checkProcessingRequirements_png_jxl_encoder_preserve_validates_preserve
     assert cs.display_error
     assert 'Argument list for "ExifTool - Preserve" is empty.' in cs.error_description
 
+def test_checkProcessingRequirements_mixed_batch_png_jxl_still_requires_exiftool(controller_checkProcessingRequirements_patched, output_tab_settings, modify_tab_settings, settings_tab_settings):
+    controller, mocks = controller_checkProcessingRequirements_patched
+    mocks["getItemCount"].return_value = 2
+    mocks["getItem"].side_effect = [
+        (Path("/tmp/image.jpg"), Path("/tmp")),
+        (Path("/tmp/image.png"), Path("/tmp")),
+    ]
+    modify_tab_settings["misc"]["keep_metadata"] = "Encoder - Preserve"
+    mocks["isExifToolAvailable"].return_value = (False, "ExifTool not installed")
+
+    cs = controller.checkProcessingRequirements(2, False, output_tab_settings, modify_tab_settings, settings_tab_settings)
+
+    assert not cs.allowed_to_proceed
+    assert cs.display_error
+    assert cs.error_title == "ExifTool Unavailable"
+    assert cs.error_description == "ExifTool not installed"
+
+def test_checkProcessingRequirements_mixed_batch_png_jxl_validates_preserve_args(controller_checkProcessingRequirements_patched, output_tab_settings, modify_tab_settings, settings_tab_settings):
+    controller, mocks = controller_checkProcessingRequirements_patched
+    mocks["getItemCount"].return_value = 2
+    mocks["getItem"].side_effect = [
+        (Path("/tmp/image.jpg"), Path("/tmp")),
+        (Path("/tmp/image.png"), Path("/tmp")),
+    ]
+    modify_tab_settings["misc"]["keep_metadata"] = "Encoder - Preserve"
+    settings_tab_settings["exiftool_args"]["ExifTool - Preserve"] = ""
+
+    cs = controller.checkProcessingRequirements(2, False, output_tab_settings, modify_tab_settings, settings_tab_settings)
+
+    assert not cs.allowed_to_proceed
+    assert cs.display_error
+    assert 'Argument list for "ExifTool - Preserve" is empty.' in cs.error_description
+
+def test_checkProcessingRequirements_mixed_batch_jpegli_encoder_preserve_still_blocked(controller_checkProcessingRequirements_patched, output_tab_settings, modify_tab_settings, settings_tab_settings):
+    controller, mocks = controller_checkProcessingRequirements_patched
+    mocks["getItemCount"].return_value = 2
+    mocks["getItem"].side_effect = [
+        (Path("/tmp/image.png"), Path("/tmp")),
+        (Path("/tmp/image.jpg"), Path("/tmp")),
+    ]
+    output_tab_settings["format"] = "JPEG"
+    settings_tab_settings["jpg_encoder"] = "JPEGLI"
+    modify_tab_settings["misc"]["keep_metadata"] = "Encoder - Preserve"
+
+    cs = controller.checkProcessingRequirements(2, False, output_tab_settings, modify_tab_settings, settings_tab_settings)
+
+    assert not cs.allowed_to_proceed
+    assert cs.display_error
+    assert "The `Encoder - Preserve` metadata mode is unavailable for JPEGLI" in cs.error_description
+
 def test_parseData(controller):
     items = ["item0", "item1"]
 

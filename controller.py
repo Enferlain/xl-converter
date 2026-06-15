@@ -68,6 +68,12 @@ class Controller:
         self._thread: threading.Thread | None = None
         self._executor: ThreadPoolExecutor | None = None
 
+    def _iterSourceExtensions(self) -> list[str]:
+        return [
+            self.items.getItem(i)[0].suffix[1:].lower()
+            for i in range(self.items.getItemCount())
+        ]
+
     def checkProcessingRequirements(
         self,
         input_tab_item_count: int,
@@ -119,34 +125,46 @@ class Controller:
             )
             return output
 
-        metadata_mode = resolveMetadataMode(
-            self.items.getItem(0)[0].suffix[1:].lower() if self.items.getItemCount() else "",
-            output_tab_settings["format"].lower() if output_tab_settings.get("format") else None,
-            modify_tab_settings["misc"]["keep_metadata"],
-        )
+        source_extensions = self._iterSourceExtensions()
+        output_ext = "jxl" if output_tab_settings.get("format") == "JPEG XL" else output_tab_settings.get("format", "").lower()
         png_text_embedding_enabled = settings_tab_settings.get("jxl_png_text_to_xmp", True)
         png_text_xlc_enabled = settings_tab_settings.get("jxl_png_text_to_xlc", True)
-        embed_png_text_in_jxl = shouldEmbedPngTextInJxlXmp(
-            self.items.getItem(0)[0].suffix[1:].lower() if self.items.getItemCount() else "",
-            "jxl" if output_tab_settings.get("format") == "JPEG XL" else output_tab_settings.get("format", "").lower(),
-            modify_tab_settings["misc"]["keep_metadata"],
-            enabled=png_text_embedding_enabled,
+        resolved_metadata_modes = {
+            resolveMetadataMode(src_ext, output_ext, modify_tab_settings["misc"]["keep_metadata"])
+            for src_ext in source_extensions
+        }
+        requires_exiftool = any(mode.startswith("ExifTool") for mode in resolved_metadata_modes)
+        embed_png_text_in_jxl = any(
+            shouldEmbedPngTextInJxlXmp(
+                src_ext,
+                output_ext,
+                modify_tab_settings["misc"]["keep_metadata"],
+                enabled=png_text_embedding_enabled,
+            )
+            for src_ext in source_extensions
         )
-        embed_png_text_in_jxl_xlc = shouldEmbedPngTextInJxlXlc(
-            self.items.getItem(0)[0].suffix[1:].lower() if self.items.getItemCount() else "",
-            "jxl" if output_tab_settings.get("format") == "JPEG XL" else output_tab_settings.get("format", "").lower(),
-            modify_tab_settings["misc"]["keep_metadata"],
-            enabled=png_text_xlc_enabled,
+        embed_png_text_in_jxl_xlc = any(
+            shouldEmbedPngTextInJxlXlc(
+                src_ext,
+                output_ext,
+                modify_tab_settings["misc"]["keep_metadata"],
+                enabled=png_text_xlc_enabled,
+            )
+            for src_ext in source_extensions
+        )
+        has_jpegli_encoder_preserve_conflict = (
+            output_tab_settings["format"] == "JPEG"
+            and settings_tab_settings["jpg_encoder"] == "JPEGLI"
+            and "Encoder - Preserve" in resolved_metadata_modes
         )
 
-        if metadata_mode.startswith("ExifTool") or embed_png_text_in_jxl or embed_png_text_in_jxl_xlc:
+        if requires_exiftool or embed_png_text_in_jxl or embed_png_text_in_jxl_xlc:
             exiftool_available = isExifToolAvailable()
             if not exiftool_available[0]:
                 output.setError("ExifTool Unavailable", exiftool_available[1])
                 return output
 
-            if metadata_mode.startswith("ExifTool"):
-                cur_mode = metadata_mode
+            for cur_mode in sorted(mode for mode in resolved_metadata_modes if mode.startswith("ExifTool")):
                 et_args = settings_tab_settings["exiftool_args"][cur_mode].strip().split(" ")
                 if len(et_args) == 1 and et_args[0] == "":
                     msg = f'Argument list for "{cur_mode}" is empty.'
@@ -156,11 +174,7 @@ class Controller:
                         msg += "\nReset it to a non-empty default before starting the conversion."
                     output.setError("ExifTool Error", msg)
                     return output
-        elif (
-            output_tab_settings["format"] == "JPEG"
-            and settings_tab_settings["jpg_encoder"] == "JPEGLI"
-            and metadata_mode == "Encoder - Preserve"
-        ):
+        elif has_jpegli_encoder_preserve_conflict:
             output.setError(
                 "Metadata Mode Unavailable",
                 "The `Encoder - Preserve` metadata mode is unavailable for JPEGLI.\nPick `ExifTool - Preserve` to keep metadata.",
