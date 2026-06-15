@@ -83,6 +83,29 @@ def test__runExifTool_windows():
             cwd="tmp_dir_name",
         )
 
+def test__runExifTool_windows_with_config():
+    with (
+        patch("platform.system", return_value="Windows"),
+        patch("core.metadata.runProcess") as mock_run,
+        patch("tempfile.NamedTemporaryFile") as mock_tmp,
+    ):
+        mock_context = mock_tmp.return_value.__enter__.return_value
+        mock_context.name = "/tmp/tmp_dir_name/tmp_file_name.txt"
+
+        metadata._runExifTool("-config", "/tmp/custom.config", "-arg1", "-arg2")
+
+        mock_run.assert_called_once_with(
+            constants.EXIFTOOL_PATH,
+            "-config",
+            "/tmp/custom.config",
+            "-charset",
+            "filename=UTF8",
+            "-@",
+            "tmp_file_name.txt",
+            cwd="/tmp/tmp_dir_name",
+        )
+        mock_context.write.assert_called_once_with("-arg1\n-arg2")
+
 def test__runExifTool_windows_cleanup_exc():
     with (
         patch("platform.system", return_value="Windows"),
@@ -181,6 +204,41 @@ def test_buildXlcXmpPacket():
     packet = metadata.buildXlcXmpPacket({"Prompt Text": "<value>"})
     assert metadata.XLC_NAMESPACE_URI in packet
     assert "<xlc:Prompt_Text>&lt;value&gt;</xlc:Prompt_Text>" in packet
+
+def test_calculateMd5(tmp_path):
+    src = tmp_path / "sample.bin"
+    src.write_bytes(b"xl-converter")
+
+    assert metadata.calculateMd5(str(src)) == "43999544f1efb142955c0d6a9024f858"
+
+def test_getExifToolSourceMd5Args(tmp_path):
+    src = tmp_path / "sample.bin"
+    src.write_bytes(b"xl-converter")
+
+    assert metadata.getExifToolSourceMd5Args(str(src), "ExifTool - Wipe") == []
+    assert metadata.getExifToolSourceMd5Args(str(src), "ExifTool - Preserve") == [
+        "-XMP-xmp:SourceMD5=43999544f1efb142955c0d6a9024f858",
+    ]
+    assert metadata.getExifToolSourceMd5ConfigArgs("ExifTool - Wipe") == []
+    assert metadata.getExifToolSourceMd5ConfigArgs("ExifTool - Preserve") == [
+        "-config",
+        constants.EXIFTOOL_XLC_CONFIG_PATH,
+    ]
+
+def test_writeSourceMd5(tmp_path):
+    src = tmp_path / "sample.bin"
+    src.write_bytes(b"xl-converter")
+
+    with patch("core.metadata._runExifTool") as mock_run:
+        metadata.writeSourceMd5(str(src), "/tmp/output.jxl", "ExifTool - Preserve")
+
+    mock_run.assert_called_once_with(
+        "-config",
+        constants.EXIFTOOL_XLC_CONFIG_PATH,
+        "-XMP-xmp:SourceMD5=43999544f1efb142955c0d6a9024f858",
+        "/tmp/output.jxl",
+        "-overwrite_original",
+    )
 
 def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", zlib.crc32(chunk_type + data) & 0xFFFFFFFF)

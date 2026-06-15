@@ -22,6 +22,7 @@ FINISHED_SOUND_PATH = os.path.join(PROGRAM_FOLDER, "assets", "sounds", "finished
 LOGS_DIR = ""
 ASSETS_ICONS_DIR = os.path.join(PROGRAM_FOLDER, "assets", "icons")
 ASSETS_FONTS_DIR = os.path.join(PROGRAM_FOLDER, "assets", "fonts")
+EXIFTOOL_XLC_CONFIG_PATH = os.path.join(PROGRAM_FOLDER, "assets", "exiftool", "xl_converter.config")
 
 CJXL_PATH = "cjxl"
 DJXL_PATH = "djxl"

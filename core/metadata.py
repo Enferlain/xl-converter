@@ -5,10 +5,12 @@ import logging
 import re
 import struct
 import zlib
+from hashlib import md5
 from xml.sax.saxutils import escape
 
 from data.constants import (
     EXIFTOOL_PATH,
+    EXIFTOOL_XLC_CONFIG_PATH,
     IMAGE_MAGICK_PATH,
     CJXL_PATH,
     AVIFENC_PATH,
@@ -137,7 +139,48 @@ def buildXlcXmpPacket(entries: dict[str, str]) -> str:
     )
 
 
-def embedPngTextEntriesInJxlXlc(entries: dict[str, str], dst: str) -> None:
+def calculateMd5(src: str, chunk_size: int = 8192) -> str:
+    digest = md5()
+
+    with open(src, "rb") as file:
+        while chunk := file.read(chunk_size):
+            digest.update(chunk)
+
+    return digest.hexdigest()
+
+
+def getExifToolSourceMd5Args(src: str, mode: str) -> list[str]:
+    if mode != "ExifTool - Preserve":
+        return []
+
+    return [
+        f"-XMP-xmp:SourceMD5={calculateMd5(src)}",
+    ]
+
+
+def getExifToolSourceMd5ConfigArgs(mode: str) -> list[str]:
+    if mode != "ExifTool - Preserve":
+        return []
+
+    return [
+        "-config",
+        EXIFTOOL_XLC_CONFIG_PATH,
+    ]
+
+
+def writeSourceMd5(src: str, dst: str, mode: str) -> None:
+    if mode != "ExifTool - Preserve":
+        return
+
+    _runExifTool(
+        *getExifToolSourceMd5ConfigArgs(mode),
+        *getExifToolSourceMd5Args(src, mode),
+        dst,
+        "-overwrite_original",
+    )
+
+
+def embedXmpEntries(entries: dict[str, str], dst: str) -> None:
     if not entries:
         return
 
@@ -156,6 +199,10 @@ def embedPngTextEntriesInJxlXlc(entries: dict[str, str], dst: str) -> None:
             os.unlink(tmp_path)
         except OSError:
             pass
+
+
+def embedPngTextEntriesInJxlXlc(entries: dict[str, str], dst: str) -> None:
+    embedXmpEntries(entries, dst)
 
 
 def embedPngTextInJxlXlc(src: str, dst: str) -> None:
@@ -228,17 +275,23 @@ def _runExifTool(*args):
     """For internal use only."""
     match platform.system():
         case "Windows":
+            exiftool_args = list(args)
+            config_args: list[str] = []
+            if len(exiftool_args) >= 2 and exiftool_args[0] == "-config":
+                config_args = exiftool_args[:2]
+                exiftool_args = exiftool_args[2:]
+
             try:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", delete=False, suffix=".txt") as tmp_file:
                     tmp_file_path = tmp_file.name
                     tmp_file_name = os.path.basename(tmp_file_path)
                     tmp_file_dir = os.path.dirname(tmp_file_path)
 
-                    tmp_file.write("\n".join(args))
+                    tmp_file.write("\n".join(exiftool_args))
             except Exception as e:
                 raise FileException("M0", f"Failed to create an argfile. {e}")
             
-            runProcess(EXIFTOOL_PATH, "-charset", "filename=UTF8", "-@", tmp_file_name, cwd=tmp_file_dir)
+            runProcess(EXIFTOOL_PATH, *config_args, "-charset", "filename=UTF8", "-@", tmp_file_name, cwd=tmp_file_dir)
 
             try:
                 os.unlink(tmp_file_path)
@@ -246,7 +299,13 @@ def _runExifTool(*args):
                 raise FileException("M1", f"Failed to clean up an argfile. {e}")
             # ExifTool does not support UTF-8 paths on Windows, unless you put them in an argfile.
         case "Linux" | "Darwin":
-            runProcess("exiftool", *args)
+            exiftool_args = list(args)
+            config_args: list[str] = []
+            if len(exiftool_args) >= 2 and exiftool_args[0] == "-config":
+                config_args = exiftool_args[:2]
+                exiftool_args = exiftool_args[2:]
+
+            runProcess("exiftool", *config_args, *exiftool_args)
             # ExifTool is no longer included due to a bug in its handling of JPEG XL in the platform-independent Perl library.
             # If you try to process JPEG XL from Worker via an absolute path, you get:
             # (stderr): Warning: Install IO::Uncompress::Brotli to decode Brotli-compressed metadata

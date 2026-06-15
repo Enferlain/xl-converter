@@ -451,6 +451,11 @@ class Worker(QRunnable):
                 except Exception as err:
                     self.logException("E4", f"PNG text to JXL XMP mapping failed. {err}")
 
+        try:
+            metadata.writeSourceMd5(self.org_item_abs_path, self.output, cur_mode)
+        except Exception as err:
+            self.logException("E5", f"Source MD5 write failed. {err}")
+
     def finishConversion(self):
         if self.proxy.proxyExists():
             try:

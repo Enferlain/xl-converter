@@ -673,6 +673,7 @@ def mock_exiftool_env(worker):
     patches = {
         "isExifToolAvailable": patch("core.worker.metadata.isExifToolAvailable", return_value=(True, "")),
         "runExifTool": patch("core.worker.metadata.runExifTool"),
+        "writeSourceMd5": patch("core.worker.metadata.writeSourceMd5"),
         "_runExifTool": patch("core.worker.metadata._runExifTool"),
         "embedPngTextInJxlXlc": patch("core.worker.metadata.embedPngTextInJxlXlc"),
         "logException": patch("core.worker.Worker.logException"),
@@ -693,6 +694,29 @@ def test_runExifTool_happy_path(mock_exiftool_env):
         worker.settings["exiftool_args"]["ExifTool - Wipe"].strip().split(" "),
     )
 
+def test_runExifTool_preserve_embeds_source_md5(mock_exiftool_env):
+    worker, mocks = mock_exiftool_env
+    worker.params["misc"]["keep_metadata"] = "ExifTool - Preserve"
+
+    worker.runExifTool()
+
+    mocks["runExifTool"].assert_called_once_with(
+        worker.org_item_abs_path,
+        worker.output,
+        worker.settings["exiftool_args"]["ExifTool - Preserve"].strip().split(" "),
+    )
+    mocks["writeSourceMd5"].assert_called_once_with(worker.org_item_abs_path, worker.output, "ExifTool - Preserve")
+
+def test_runExifTool_lossless_jpeg_still_embeds_source_md5(mock_exiftool_env):
+    worker, mocks = mock_exiftool_env
+    worker.params["misc"]["keep_metadata"] = "ExifTool - Preserve"
+    worker.lossless_jpeg = True
+
+    worker.runExifTool()
+
+    mocks["runExifTool"].assert_not_called()
+    mocks["writeSourceMd5"].assert_called_once_with(worker.org_item_abs_path, worker.output, "ExifTool - Preserve")
+
 def test_runExifTool_auto_preserve_png_xlc(mock_exiftool_env):
     worker, mocks = mock_exiftool_env
     worker.params["misc"]["keep_metadata"] = "Encoder - Preserve"
@@ -707,6 +731,7 @@ def test_runExifTool_auto_preserve_png_xlc(mock_exiftool_env):
         worker.settings["exiftool_args"]["ExifTool - Preserve"].strip().split(" "),
     )
     mocks["embedPngTextInJxlXlc"].assert_called_once_with(worker.org_item_abs_path, worker.output)
+    mocks["writeSourceMd5"].assert_called_once_with(worker.org_item_abs_path, worker.output, "ExifTool - Preserve")
     mocks["_runExifTool"].assert_not_called()
 
 def test_runExifTool_png_xmp_mapping_when_xlc_disabled(mock_exiftool_env):
